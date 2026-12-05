@@ -1,13 +1,16 @@
 
 import streamlit as st
 import requests
+import ast
+import os
+from pathlib import PurePosixPath
 
 
 # ---------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------
 
-BACKEND_URL = "http://localhost:7860"
+BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:7860").rstrip("/")
 
 
 # ---------------------------------------------------------
@@ -33,7 +36,7 @@ with st.sidebar:
         "k (chunks to retrieve)",
         min_value=1,
         max_value=10,
-        value=2,
+        value=5,
         help="Number of relevant chunks fetched from the vector store."
     )
 
@@ -41,7 +44,7 @@ with st.sidebar:
         "Temperature",
         min_value=0.0,
         max_value=1.0,
-        value=0.0,
+        value=0.1,
         step=0.1,
         help="Higher values make the output more creative; lower values make it more focused."
     )
@@ -65,23 +68,12 @@ st.write("Ask a question about Aurora Stays policies.")
 
 
 # ---------------------------------------------------------
-# Response type selection (two options only)
-# ---------------------------------------------------------
-
-response_type = st.radio(
-    "Response mode",
-    ["Answer only", "Answer + Relevant Chunks"],
-    horizontal=True
-)
-
-
-# ---------------------------------------------------------
 # Query input
 # ---------------------------------------------------------
 
 query = st.text_input(
     "Your question",
-    placeholder="e.g., What is the cancellation policy for a flexible reservation?"
+    placeholder="e.g., What is the cancellation deadline for a flexible reservation?"
 )
 
 
@@ -96,11 +88,7 @@ if st.button("Submit", type="primary"):
 
     else:
 
-        # Pick endpoint
-        if response_type == "Answer only":
-            endpoint = "/v1/answer"
-        else:
-            endpoint = "/v1/answer_with_relevant_chunks"
+        endpoint = "/v1/answer_with_relevant_chunks"
 
         # Build request payload with parameters
         payload = {
@@ -114,29 +102,32 @@ if st.button("Submit", type="primary"):
             with st.spinner("Thinking…"):
                 response = requests.post(
                     f"{BACKEND_URL}{endpoint}",
-                    json=payload
+                    json=payload,
+                    timeout=120
                 )
 
             if response.status_code == 200:
 
                 result = response.json()
 
-                # -- Answer only --------------------------------
-                if response_type == "Answer only":
+                st.subheader("Answer")
+                st.write(result["answer"])
 
-                    st.subheader("Answer")
-                    st.write(result["answer"])
-
-                # -- Answer + Relevant Chunks -------------------
-                else:
-
-                    st.subheader("Answer")
-                    st.write(result["answer"])
-
-                    st.subheader("Relevant Chunks")
-                    for i, chunk in enumerate(result["relevant_chunks"], start=1):
-                        with st.expander(f"Chunk {i}"):
-                            st.write(chunk)
+                sources = set()
+                for chunk in result.get("relevant_chunks", []):
+                    _, separator, metadata_text = chunk.rpartition("\n\nMetadata:\n")
+                    if separator:
+                        try:
+                            metadata = ast.literal_eval(metadata_text)
+                            source = metadata.get("source")
+                            if source:
+                                sources.add(PurePosixPath(source.replace("\\", "/")).name)
+                        except (ValueError, SyntaxError, AttributeError):
+                            continue
+                if sources:
+                    st.subheader("Retrieved sources")
+                    for source in sorted(sources):
+                        st.write(source)
 
             else:
                 st.error(
